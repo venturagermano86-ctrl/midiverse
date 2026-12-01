@@ -391,6 +391,6 @@ export const DEFAULT_PROFILE = {
   children: [],
   wantNearGrandparents: false,
   grandparentsArea: "",
-  priorities: ["lavoro", "budget", "spazio"],
+  priorities: [],
   notes: "",
 };

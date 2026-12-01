@@ -88,10 +88,8 @@ export function ProfileWizard() {
         ...p,
         mode,
         livingStyle: mode === "single" ? p.livingStyle : "intero",
-        priorities:
-          mode === "famiglia"
-            ? ["lavoro", "scuola", "spazio", "budget"]
-            : ["lavoro", "budget", "metro"],
+        // Vuote: l'ordine delle spunte = urgenza (prima crocetta = 1ª esigenza).
+        priorities: [],
         children: mode === "single" ? [] : p.children,
         people:
           mode === "single"
