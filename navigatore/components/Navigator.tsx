@@ -364,7 +364,7 @@ export function Navigator() {
               type="button"
               onClick={() => {
                 startGuideHold();
-                setCueText("Devi sentire un beep e poi la voce. Alza il volume laterale e togli il silenzioso.");
+                setCueText("Devi sentire: Mi senti. Guida vocale attiva. Alza il volume e togli il silenzioso.");
               }}
               className="rounded-full bg-walk px-5 py-3 text-sm font-semibold text-ink"
             >
