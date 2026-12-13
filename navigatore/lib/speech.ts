@@ -16,7 +16,7 @@ function voice(): HTMLAudioElement {
     voiceEl = document.createElement("audio");
     voiceEl.setAttribute("playsinline", "true");
     voiceEl.setAttribute("webkit-playsinline", "true");
-    voiceEl.referrerPolicy = "no-referrer";
+    voiceEl.setAttribute("referrerpolicy", "no-referrer");
     voiceEl.preload = "auto";
     voiceEl.volume = 1;
     document.body.appendChild(voiceEl);
@@ -85,7 +85,7 @@ function speakSynth(text: string, done?: () => void): void {
 function playClip(src: string, done?: () => void): void {
   const a = voice();
   setPlaybackRoute();
-  a.referrerPolicy = "no-referrer";
+  a.setAttribute("referrerpolicy", "no-referrer");
   a.volume = 1;
   let finished = false;
   const finish = () => {
@@ -140,7 +140,7 @@ export function startGuideHold(): void {
   setPlaybackRoute();
   void holdWake();
   const a = voice();
-  a.referrerPolicy = "no-referrer";
+  a.setAttribute("referrerpolicy", "no-referrer");
   a.volume = 1;
   a.src = kickSrc();
   void a.play().catch(() => {
