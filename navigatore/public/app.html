@@ -46,7 +46,7 @@
   </style>
 </head>
 <body>
-    <audio id="keep" loop playsinline webkit-playsinline></audio>
+    <audio id="voice" playsinline webkit-playsinline preload="auto"></audio>
     <div id="map"></div>
   <div id="top" class="sheet pad">
     <p class="kicker">Cuffie se ci sono · senno altoparlante</p>
@@ -61,8 +61,9 @@
     <ul id="hits"></ul>
   </div>
   <div id="bot" class="sheet pad">
-    <div id="status" class="mute">Cerca un posto. Se hai le cuffie ci va da solo, senno parla dall’altoparlante. Alza il volume.</div>
+    <div id="status" class="mute">Prima tocca SENTI LA VOCE. Alza il volume laterale e togli il tasto silenzioso (sopra il volume).</div>
     <div class="btns">
+      <button id="hear" class="go">Senti la voce</button>
       <button id="gps">Attiva GPS</button>
       <button id="go" class="go" hidden>Parti con voce</button>
       <button id="sim" hidden>Simula</button>
@@ -263,9 +264,12 @@
       return ahead.length ? ahead : [stops[stops.length-1]];
     }
 
-    const SILENCE = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
     let lastSpoken = "";
-    let audioCtx = null;
+    let voiceQ = [];
+    let talking = false;
+    function setPlayback() {
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch(_){}
+    }
     function italianVoice() {
       const voices = speechSynthesis.getVoices();
       const it = voices.filter(v => v.lang.toLowerCase().startsWith("it"));
@@ -273,67 +277,96 @@
       for (const p of pref) { const h = it.find(v => v.name.toLowerCase().includes(p)); if (h) return h; }
       return it.find(v => v.lang.toLowerCase()==="it-it") || it[0] || null;
     }
-    function ping() {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      try {
-        if (!audioCtx) audioCtx = new Ctx();
-        audioCtx.resume();
-        const o = audioCtx.createOscillator();
-        const g = audioCtx.createGain();
-        o.frequency.value = 720;
-        g.gain.value = 0.2;
-        o.connect(g); g.connect(audioCtx.destination);
-        o.start(); o.stop(audioCtx.currentTime + 0.2);
-      } catch(_){}
+    function chunkText(text) {
+      const parts = text.split(/(?<=[.!?;:])\s+/).filter(Boolean);
+      const out = [];
+      for (const p of parts) {
+        if (p.length <= 170) out.push(p);
+        else for (let i=0;i<p.length;i+=170) out.push(p.slice(i,i+170));
+      }
+      return out.length ? out : [text];
+    }
+    function ttsUrl(text, client) {
+      const host = client==="gtx" ? "https://translate.googleapis.com/translate_tts" : "https://translate.google.com/translate_tts";
+      return host+"?ie=UTF-8&client="+client+"&tl=it&q="+encodeURIComponent(text);
+    }
+    function beepUrl() {
+      const sr=16000, n=sr*0.32|0, buf=new ArrayBuffer(44+n*2), v=new DataView(buf);
+      const w=(o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i,s.charCodeAt(i)); };
+      w(0,"RIFF"); v.setUint32(4,36+n*2,true); w(8,"WAVEfmt ");
+      v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+      v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
+      w(36,"data"); v.setUint32(40,n*2,true);
+      for (let i=0;i<n;i++){
+        const env=Math.min(1,i/500,(n-i)/900);
+        v.setInt16(44+i*2, Math.sin(2*Math.PI*880*i/sr)*env*0.9*32767, true);
+      }
+      return URL.createObjectURL(new Blob([buf],{type:"audio/wav"}));
+    }
+    function speakSynth(text, done) {
+      if (!window.speechSynthesis) { done(); return; }
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang="it-IT"; u.rate=0.9; u.volume=1; u.pitch=1;
+      const vox=italianVoice(); if (vox) u.voice=vox;
+      u.onend=done; u.onerror=done;
+      try { speechSynthesis.resume(); } catch(_){}
+      speechSynthesis.speak(u);
+    }
+    function playOne(text, done) {
+      const a = $("voice");
+      setPlayback();
+      let finished=false;
+      const finish=()=>{ if(finished) return; finished=true; a.onended=null; a.onerror=null; done(); };
+      let heard=false;
+      a.onplaying=()=>{ heard=true; };
+      a.onended=finish;
+      a.volume=1;
+      a.src = ttsUrl(text,"gtx");
+      const fail=()=> speakSynth(text, finish);
+      a.onerror=fail;
+      const p=a.play();
+      if (p) p.catch(()=>{ a.src=ttsUrl(text,"tw-ob"); a.play().catch(fail); });
+      setTimeout(()=>{ if(!heard) fail(); }, 1400);
+    }
+    function drain() {
+      if (talking) return;
+      const next=voiceQ.shift();
+      if (!next) return;
+      talking=true;
+      playOne(next, ()=>{ talking=false; drain(); });
     }
     function speak(text) {
-      setPlayback();
-      if (!window.speechSynthesis || !text.trim()) return;
-      if (text === lastSpoken && speechSynthesis.speaking) return;
-      lastSpoken = text;
-      speechSynthesis.cancel();
-      const voice = italianVoice();
-      text.split(/(?<=[.!?])\s+/).filter(Boolean).forEach((chunk, i) => {
-        const u = new SpeechSynthesisUtterance(chunk);
-        u.lang = "it-IT"; u.rate = 0.88; u.volume = 1; u.pitch = 1;
-        if (voice) u.voice = voice;
-        if (i === 0) u.onstart = () => speechSynthesis.resume();
-        speechSynthesis.speak(u);
-      });
-    }
-    function setPlayback() {
-      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch(_){}
-    }
-    function kickText() {
-      return "Guida vocale attiva. Se hai le cuffie ti parla lì, altrimenti dall'altoparlante. Alza il volume laterale.";
+      if (!text || !text.trim()) return;
+      if (text===lastSpoken && talking) return;
+      lastSpoken=text;
+      voiceQ=chunkText(text);
+      talking=false;
+      $("voice").pause();
+      try { speechSynthesis.cancel(); } catch(_){}
+      drain();
     }
     function unlock() {
       setPlayback();
-      ping();
-      const kick = new SpeechSynthesisUtterance(kickText());
-      kick.lang = "it-IT"; kick.volume = 1; kick.rate = 0.88;
-      const voice = italianVoice(); if (voice) kick.voice = voice;
-      speechSynthesis.cancel(); speechSynthesis.speak(kick);
-      const a = $("keep");
-      a.src = SILENCE; a.loop = true; a.volume = 0.02;
-      a.play().catch(()=>{});
       navigator.wakeLock?.request("screen").catch(()=>{});
+      const a=$("voice");
+      a.volume=1;
+      a.src=beepUrl();
+      a.play().catch(()=>{});
+      a.onended=()=>{ a.onended=null; speak("Mi senti? Guida vocale attiva. Se hai le cuffie ti parla lì, senno dall'altoparlante. Alza il volume laterale e togli il silenzioso."); };
+      setTimeout(()=>{ if(a.paused) speak("Mi senti? Guida vocale attiva. Alza il volume laterale e togli il silenzioso."); }, 600);
       if (state.hold) clearInterval(state.hold);
-      state.hold = setInterval(() => {
+      state.hold=setInterval(()=>{
         setPlayback();
-        try { speechSynthesis.resume(); } catch(_){}
+        try { if (speechSynthesis.paused) speechSynthesis.resume(); } catch(_){}
         navigator.wakeLock?.request("screen").catch(()=>{});
-        if (a.paused) a.play().catch(()=>{});
-        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      }, 4000);
+      }, 250);
     }
     function announce(id, text) {
       if (state.spoken.has(id)) return;
       state.spoken.add(id);
-      $("status").innerHTML = '<p class="kicker" style="color:#fbbf24">In cuffia o dall’altoparlante</p><p class="cue">'+text+'</p><p class="mute">Lascia lo schermo acceso. Alza il volume. Se metti o togli le cuffie, la voce passa da sola.</p>';
+      $("status").innerHTML = '<p class="kicker" style="color:#fbbf24">Ti parla adesso</p><p class="cue">'+text+'</p><p class="mute">Se non senti: alza il volume laterale e togli il silenzioso. Cuffie se le hai, senno altoparlante.</p>';
       speak(text);
-      if (navigator.vibrate) navigator.vibrate(40);
+      if (navigator.vibrate) navigator.vibrate([80,40,80]);
     }
 
     function cue(it, pos) {
@@ -611,10 +644,14 @@
     }
     $("go").onclick = () => start(state.options[0], false);
     $("sim").onclick = () => start(state.options[0], true);
+    $("hear").onclick = () => {
+      unlock();
+      $("status").innerHTML = '<p class="cue">Devi sentire un beep e poi la voce. Alza il volume laterale e togli il silenzioso.</p>';
+    };
     $("stop").onclick = () => {
       state.nav = false; if (state.sim) clearInterval(state.sim); state.sim = null;
       if (state.hold) { clearInterval(state.hold); state.hold = null; }
-      $("keep").pause();
+      voiceQ=[]; talking=false; $("voice").pause();
       speechSynthesis.cancel(); $("stop").hidden = true; $("go").hidden = !state.options.length; $("sim").hidden = !state.options.length;
       renderOptions();
     };

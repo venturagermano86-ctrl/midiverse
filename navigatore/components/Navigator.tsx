@@ -360,6 +360,16 @@ export function Navigator() {
           )}
 
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                startGuideHold();
+                setCueText("Devi sentire un beep e poi la voce. Alza il volume laterale e togli il silenzioso.");
+              }}
+              className="rounded-full bg-walk px-5 py-3 text-sm font-semibold text-ink"
+            >
+              Senti la voce
+            </button>
             {!gpsOn && (
               <button type="button" onClick={startGps} className="rounded-full bg-white/10 px-4 py-2 text-sm">
                 Attiva GPS

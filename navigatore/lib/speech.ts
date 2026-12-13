@@ -1,15 +1,14 @@
 let unlocked = false;
-let keepAudio: HTMLAudioElement | null = null;
+let voiceEl: HTMLAudioElement | null = null;
 let resumeTimer: number | null = null;
 let wake: WakeLockSentinel | null = null;
 let lastSpoken = "";
-let audioCtx: AudioContext | null = null;
-
-const SILENCE =
-  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+let queue: string[] = [];
+let talking = false;
+let usedSynth = false;
 
 function italianVoice(): SpeechSynthesisVoice | null {
-  const voices = window.speechSynthesis.getVoices();
+  const voices = window.speechSynthesis?.getVoices() || [];
   const it = voices.filter((v) => v.lang.toLowerCase().startsWith("it"));
   const preferred = ["alice", "federica", "siri", "luca", "enhanced", "premium", "google"];
   for (const p of preferred) {
@@ -24,6 +23,65 @@ function setPlaybackRoute(): void {
   if (session) session.type = "playback";
 }
 
+function voice(): HTMLAudioElement {
+  if (!voiceEl) {
+    voiceEl = document.createElement("audio");
+    voiceEl.setAttribute("playsinline", "true");
+    voiceEl.setAttribute("webkit-playsinline", "true");
+    voiceEl.preload = "auto";
+    voiceEl.volume = 1;
+    document.body.appendChild(voiceEl);
+  }
+  return voiceEl;
+}
+
+function chunkText(text: string): string[] {
+  const parts = text.split(/(?<=[.!?;:])\s+/).filter(Boolean);
+  const out: string[] = [];
+  for (const p of parts) {
+    if (p.length <= 170) out.push(p);
+    else {
+      for (let i = 0; i < p.length; i += 170) out.push(p.slice(i, i + 170));
+    }
+  }
+  return out.length ? out : [text];
+}
+
+function ttsUrl(text: string, client = "gtx"): string {
+  const host =
+    client === "gtx"
+      ? "https://translate.googleapis.com/translate_tts"
+      : "https://translate.google.com/translate_tts";
+  return `${host}?ie=UTF-8&client=${client}&tl=it&q=${encodeURIComponent(text)}`;
+}
+
+function beepUrl(): string {
+  const sr = 16000;
+  const n = Math.floor(sr * 0.32);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i));
+  };
+  w(0, "RIFF");
+  v.setUint32(4, 36 + n * 2, true);
+  w(8, "WAVEfmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  w(36, "data");
+  v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const env = Math.min(1, i / 500, (n - i) / 900);
+    v.setInt16(44 + i * 2, Math.sin((2 * Math.PI * 880 * i) / sr) * env * 0.9 * 32767, true);
+  }
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+
 async function holdWake(): Promise<void> {
   try {
     wake = (await navigator.wakeLock?.request("screen")) ?? null;
@@ -31,102 +89,138 @@ async function holdWake(): Promise<void> {
       if (unlocked) void holdWake();
     });
   } catch {
-    /* iOS Safari may ignore */
+    /* ignore */
   }
 }
 
-function ping(): void {
-  if (typeof window === "undefined") return;
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  if (!Ctx) return;
+function speakSynth(text: string): void {
+  const synth = window.speechSynthesis;
+  if (!synth) return;
+  usedSynth = true;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "it-IT";
+  u.rate = 0.9;
+  u.volume = 1;
+  u.pitch = 1;
+  const vox = italianVoice();
+  if (vox) u.voice = vox;
+  u.onend = () => {
+    talking = false;
+    drain();
+  };
+  u.onerror = () => {
+    talking = false;
+    drain();
+  };
   try {
-    if (!audioCtx) audioCtx = new Ctx();
-    void audioCtx.resume();
-    const o = audioCtx.createOscillator();
-    const g = audioCtx.createGain();
-    o.frequency.value = 720;
-    g.gain.value = 0.2;
-    o.connect(g);
-    g.connect(audioCtx.destination);
-    o.start();
-    o.stop(audioCtx.currentTime + 0.16);
+    synth.resume();
   } catch {
     /* ignore */
   }
+  synth.speak(u);
+}
+
+function playOne(text: string, onDone: () => void): void {
+  const a = voice();
+  setPlaybackRoute();
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    a.onended = null;
+    a.onerror = null;
+    onDone();
+  };
+  let heard = false;
+  a.onplaying = () => {
+    heard = true;
+  };
+  a.onended = finish;
+  a.onerror = () => {
+    speakSynth(text);
+    window.setTimeout(finish, Math.min(8000, 400 + text.length * 50));
+  };
+  a.volume = 1;
+  a.src = ttsUrl(text, "gtx");
+  const start = a.play();
+  if (start) {
+    start.catch(() => {
+      a.src = ttsUrl(text, "tw-ob");
+      a.play().catch(() => {
+        speakSynth(text);
+        window.setTimeout(finish, Math.min(8000, 400 + text.length * 50));
+      });
+    });
+  }
+  window.setTimeout(() => {
+    if (!heard && !usedSynth) speakSynth(text);
+    if (!heard) window.setTimeout(finish, 2500);
+  }, 1400);
+}
+
+function drain(): void {
+  if (talking) return;
+  const next = queue.shift();
+  if (!next) return;
+  talking = true;
+  playOne(next, () => {
+    talking = false;
+    drain();
+  });
+}
+
+export function speak(text: string): void {
+  if (typeof window === "undefined" || !text.trim()) return;
+  if (text === lastSpoken && talking) return;
+  lastSpoken = text;
+  queue = chunkText(text);
+  talking = false;
+  const a = voice();
+  a.pause();
+  window.speechSynthesis?.cancel();
+  drain();
 }
 
 export function startGuideHold(): void {
   if (typeof window === "undefined") return;
   unlocked = true;
   setPlaybackRoute();
-  ping();
-  const synth = window.speechSynthesis;
-  if (synth) {
-    const kick = new SpeechSynthesisUtterance(
-      "Guida vocale attiva. Se hai le cuffie ti parla lì, altrimenti dall'altoparlante. Alza il volume laterale.",
-    );
-    kick.lang = "it-IT";
-    kick.volume = 1;
-    kick.rate = 0.88;
-    const voice = italianVoice();
-    if (voice) kick.voice = voice;
-    synth.cancel();
-    synth.speak(kick);
-  }
-  if (!keepAudio) {
-    keepAudio = new Audio(SILENCE);
-    keepAudio.loop = true;
-    keepAudio.setAttribute("playsinline", "true");
-    keepAudio.volume = 0.02;
-  }
-  void keepAudio.play().catch(() => undefined);
   void holdWake();
+  const a = voice();
+  a.volume = 1;
+  a.src = beepUrl();
+  void a.play().catch(() => undefined);
+  a.onended = () => {
+    a.onended = null;
+    speak("Mi senti? Guida vocale attiva. Se hai le cuffie ti parla lì, senno dall'altoparlante. Alza il volume laterale e togli il silenzioso.");
+  };
+  window.setTimeout(() => {
+    if (a.paused) speak("Mi senti? Guida vocale attiva. Alza il volume laterale e togli il silenzioso.");
+  }, 600);
   if (resumeTimer != null) window.clearInterval(resumeTimer);
   resumeTimer = window.setInterval(() => {
     setPlaybackRoute();
     try {
-      window.speechSynthesis?.resume();
+      if (window.speechSynthesis?.paused) window.speechSynthesis.resume();
     } catch {
       /* ignore */
     }
     if (wake?.released !== false) void holdWake();
-    if (keepAudio?.paused) void keepAudio.play().catch(() => undefined);
-    if (audioCtx?.state === "suspended") void audioCtx.resume();
-  }, 4000);
+  }, 250);
 }
 
 export function unlockSpeech(): void {
   startGuideHold();
 }
 
-export function speak(text: string): void {
-  if (typeof window === "undefined" || !text.trim()) return;
-  const synth = window.speechSynthesis;
-  if (!synth) return;
-  setPlaybackRoute();
-  if (text === lastSpoken && synth.speaking) return;
-  lastSpoken = text;
-  synth.cancel();
-  const chunks = text.split(/(?<=[.!?])\s+/).filter(Boolean);
-  const voice = italianVoice();
-  chunks.forEach((chunk, i) => {
-    const u = new SpeechSynthesisUtterance(chunk);
-    u.lang = "it-IT";
-    u.rate = 0.88;
-    u.pitch = 1;
-    u.volume = 1;
-    if (voice) u.voice = voice;
-    if (i === 0) u.onstart = () => synth.resume();
-    synth.speak(u);
-  });
-}
-
 export function stopSpeech(): void {
   if (typeof window === "undefined") return;
   unlocked = false;
   lastSpoken = "";
+  queue = [];
+  talking = false;
   window.speechSynthesis?.cancel();
-  keepAudio?.pause();
+  voiceEl?.pause();
   if (resumeTimer != null) window.clearInterval(resumeTimer);
   resumeTimer = null;
   void wake?.release();
