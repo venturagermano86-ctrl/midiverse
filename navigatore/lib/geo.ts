@@ -1,5 +1,7 @@
 import type { EncodedPolyline, LatLng, Place } from "./types";
 
+export type { LatLng };
+
 const R = 6371000;
 
 export function decodePolyline(encoded: string, precision = 6): LatLng[] {

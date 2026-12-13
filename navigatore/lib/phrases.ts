@@ -7,10 +7,12 @@ export function vehicleWord(mode: string, name?: string | null, formFactor?: str
   const line = (name || "").trim();
   const ff = (formFactor || "").toUpperCase();
   if (m === "RENTAL" || m === "BIKE" || ff) {
+    if (ff.includes("CAR") || ff.includes("AUTO")) return "un'auto in sharing";
     if (ff.includes("SCOOTER")) return "un monopattino in sharing";
     if (ff.includes("MOPED")) return "uno scooter in sharing";
     if (m === "RENTAL" || m === "BIKE" || ff.includes("BICYCLE")) return "una bici in sharing";
   }
+  if (m === "CAR") return "l'auto";
   if (m === "BUS" || m === "COACH" || m === "TROLLEYBUS") return line ? `il bus ${line}` : "il bus";
   if (m === "TRAM") return line ? `il tram ${line}` : "il tram";
   if (m === "SUBWAY" || m === "METRO") return line ? `la metro ${line}` : "la metro";
@@ -120,7 +122,7 @@ export function itinerarySummary(legs: Leg[]): string {
       bits.push(`${Math.max(1, Math.round(leg.duration / 60))} min a piedi`);
     } else if (leg.mode.toUpperCase() === "RENTAL" || leg.rental) {
       bits.push(vehicleWord(leg.mode, leg.rental?.systemName, leg.rental?.formFactor));
-    } else if (isTransit(leg.mode)) {
+    } else if (isTransit(leg.mode) || leg.mode.toUpperCase() === "CAR") {
       bits.push(vehicleWord(leg.mode, leg.displayName || leg.routeShortName));
     }
   }

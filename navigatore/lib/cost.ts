@@ -10,6 +10,7 @@ const URBAN_TICKET = 1.5;
 const BIKE = { unlock: 1, perMin: 0.18 };
 const SCOOTER = { unlock: 1, perMin: 0.28 };
 const MOPED = { unlock: 1.2, perMin: 0.35 };
+const CAR_SHARE = { unlock: 1.9, perMin: 0.29 };
 
 function euro(n: number): number {
   return Math.round(n * 100) / 100;
@@ -32,6 +33,7 @@ function railFare(leg: Leg): number {
 
 function rentalRate(leg: Leg): { unlock: number; perMin: number; label: string } {
   const kind = rentalKind(leg);
+  if (kind === "car") return { ...CAR_SHARE, label: "auto sharing" };
   if (kind === "scooter") return { ...SCOOTER, label: "monopattino" };
   if (kind === "moped") return { ...MOPED, label: "scooter" };
   return { ...BIKE, label: "bici" };
@@ -46,7 +48,7 @@ export function priceItinerary(it: Itinerary): Price {
 
   for (const leg of it.legs) {
     const m = leg.mode.toUpperCase();
-    if (isWalk(m) || m === "CAR") continue;
+    if (isWalk(m) || (m === "CAR" && !leg.rental)) continue;
     if (isTransit(m) && URBAN.has(m)) {
       const start = new Date(leg.startTime).getTime();
       if (!urbanTickets || start - urbanWindow > 100 * 60 * 1000) {
@@ -84,7 +86,10 @@ export function priceItinerary(it: Itinerary): Price {
     total,
     parts,
     label: parts.length ? parts.map((p) => `${p.label} ${fmt(p.euro)}`).join(" + ") : "gratis",
-    note: total === 0 ? "A piedi, nessun costo." : "Stima: ticket urbani 1,50 € / 100 min; treni a scaglioni; bici 1 € + 0,18 €/min; monopattino 1 € + 0,28 €/min.",
+    note:
+      total === 0
+        ? "A piedi, nessun costo."
+        : "Stima: ticket urbani 1,50 € / 100 min; metro incluso nel ticket; trenini/treni a scaglioni; bici 1 € + 0,18 €/min; monopattino 1 € + 0,28 €/min; auto sharing 1,90 € + 0,29 €/min.",
   };
 }
 

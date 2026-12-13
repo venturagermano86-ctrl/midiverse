@@ -53,6 +53,21 @@ test("bike plus bus costs unlock + minutes + ticket", () => {
   assert.ok(onlyBike);
 });
 
+test("sharing includes metro label, scooters and car", () => {
+  const metro: Itinerary = {
+    ...base,
+    legs: [
+      base.legs[0],
+      { ...base.legs[1], mode: "SUBWAY", displayName: "A" },
+    ],
+  };
+  const opts = expandOptions([metro], true);
+  assert.ok(opts.some((o) => o.tag === "metro"));
+  assert.ok(opts.some((o) => o.tag === "solo monopattino"));
+  assert.ok(opts.some((o) => o.tag === "auto in sharing"));
+  assert.match(vehicleWord("RENTAL", "Enjoy", "CAR"), /auto/);
+});
+
 test("walk only is free", () => {
   const walk: Itinerary = {
     ...base,

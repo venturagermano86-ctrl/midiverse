@@ -46,12 +46,14 @@
   </style>
 </head>
 <body>
-  <div id="map"></div>
+    <audio id="keep" loop playsinline webkit-playsinline></audio>
+    <div id="map"></div>
   <div id="top" class="sheet pad">
-    <p class="kicker">Auricolare · tempo reale</p>
+    <p class="kicker">Cuffie se ci sono · senno altoparlante</p>
     <input id="q" placeholder="Dove vai?" autocomplete="off" enterkeyhint="search" />
     <div class="modes">
       <button class="chip on" data-mode="all">Tutti</button>
+      <button class="chip" data-mode="mixed">Sharing</button>
       <button class="chip" data-mode="transit">Mezzi</button>
       <button class="chip" data-mode="walk">Piedi</button>
       <button class="chip" data-mode="drive">Auto</button>
@@ -59,7 +61,7 @@
     <ul id="hits"></ul>
   </div>
   <div id="bot" class="sheet pad">
-    <div id="status" class="mute">Cerca un posto o tocca la mappa. Poi parti: parla in cuffia.</div>
+    <div id="status" class="mute">Cerca un posto. Se hai le cuffie ci va da solo, senno parla dall’altoparlante. Alza il volume.</div>
     <div class="btns">
       <button id="gps">Attiva GPS</button>
       <button id="go" class="go" hidden>Parti con voce</button>
@@ -82,6 +84,7 @@
     const state = {
       mode: "all", me: null, dest: null, options: [], picked: null, nav: false, follow: true,
       spoken: new Set(), leg: 0, watch: null, sim: null, along: 0,
+      hold: null, gpsTimer: null, lastFix: null, gpsAcc: null,
     };
 
     const map = L.map("map", { zoomControl: false }).setView([ROME.lat, ROME.lon], 15);
@@ -140,11 +143,13 @@
     function clock(iso) { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"}); }
     function vehicle(mode, name, ff) {
       const m = (mode||"").toUpperCase(), line = (name||"").trim(), f=(ff||"").toUpperCase();
-      if (m==="RENTAL"||m==="BIKE"||f.includes("BICYCLE")||f.includes("SCOOTER")||f.includes("MOPED")) {
+      if (m==="RENTAL"||m==="BIKE"||f.includes("BICYCLE")||f.includes("SCOOTER")||f.includes("MOPED")||f.includes("CAR")) {
+        if (f.includes("CAR")||f.includes("AUTO")) return "un'auto in sharing";
         if (f.includes("SCOOTER")) return "un monopattino in sharing";
         if (f.includes("MOPED")) return "uno scooter in sharing";
         return "una bici in sharing";
       }
+      if (m==="CAR") return "l'auto";
       if (m==="BUS"||m==="COACH"||m==="TROLLEYBUS") return line ? "il bus "+line : "il bus";
       if (m==="TRAM") return line ? "il tram "+line : "il tram";
       if (m==="SUBWAY"||m==="METRO") return line ? "la metro "+line : "la metro";
@@ -171,7 +176,7 @@
       return "Sali a "+nice(leg.from.name)+". Prendi "+v+(leg.headsign?" direzione "+leg.headsign:"")+".";
     }
     function summary(legs) {
-      return legs.map(l => isW(l.mode) ? Math.max(1, Math.round(l.duration/60))+" min a piedi" : (l.mode==="RENTAL"||l.rental) ? vehicle(l.mode, (l.rental||{}).systemName, (l.rental||{}).formFactor) : isT(l.mode) ? vehicle(l.mode, l.displayName||l.routeShortName) : l.mode).join(" · ");
+      return legs.map(l => isW(l.mode) ? Math.max(1, Math.round(l.duration/60))+" min a piedi" : (l.mode==="RENTAL"||l.rental) ? vehicle(l.mode, (l.rental||{}).systemName, (l.rental||{}).formFactor) : isT(l.mode) || (l.mode||"").toUpperCase()==="CAR" ? vehicle(l.mode, l.displayName||l.routeShortName) : l.mode).join(" · ");
     }
     function euro(n){ return Math.round(n*100)/100; }
     function fmtE(n){ return n===0?"0 €":n.toFixed(2).replace(".",",")+" €"; }
@@ -179,7 +184,7 @@
       const parts=[]; let urban=0, win=0, bike=false, scoot=false;
       for (const leg of it.legs){
         const m=(leg.mode||"").toUpperCase();
-        if (isW(m)||m==="CAR") continue;
+        if (isW(m)||(m==="CAR" && !leg.rental)) continue;
         if (isT(m) && ["BUS","COACH","TRAM","TROLLEYBUS","SUBWAY","METRO","FUNICULAR"].includes(m)){
           const t=new Date(leg.startTime).getTime();
           if (!urban || t-win>100*60*1000){ urban++; win=t; parts.push({label:"ticket mezzi", euro:1.5}); }
@@ -193,11 +198,12 @@
         }
         if (m==="RENTAL"||m==="BIKE"||leg.rental){
           const ff=((leg.rental||{}).formFactor||"").toUpperCase();
-          const scootK=ff.includes("SCOOTER");
-          const first = scootK ? !scoot : !bike;
-          if (scootK) scoot=true; else bike=true;
+          const carK=ff.includes("CAR")||ff.includes("AUTO");
+          const scootK=ff.includes("SCOOTER")||ff.includes("MOPED");
+          const first = (scootK||carK) ? !scoot : !bike;
+          if (scootK||carK) scoot=true; else bike=true;
           const mins=Math.max(1, Math.round(leg.duration/60));
-          const rate = scootK ? {u:1,p:0.28,n:"monopattino"} : {u:1,p:0.18,n:"bici"};
+          const rate = carK ? {u:1.9,p:0.29,n:"auto sharing"} : scootK ? {u:1,p:0.28,n:"monopattino"} : {u:1,p:0.18,n:"bici"};
           parts.push({label:rate.n+" "+mins+" min", euro:euro((first?rate.u:0)+rate.p*mins)});
         }
       }
@@ -205,8 +211,19 @@
       return {total, label: parts.length? parts.map(p=>p.label+" "+fmtE(p.euro)).join(" + ") : "gratis"};
     }
     function asRent(leg, kind){
-      const factor = kind==="scooter"?0.28:0.36;
-      return {...leg, mode:"RENTAL", duration:Math.max(45, Math.round(leg.duration*factor)), rental:{formFactor: kind==="scooter"?"SCOOTER_STANDING":"BICYCLE", systemName: kind==="scooter"?"Monopattino in sharing":"Bici in sharing"}};
+      const factor = kind==="car"?0.18:kind==="moped"?0.32:kind==="scooter"?0.28:0.36;
+      const ff = kind==="car"?"CAR":kind==="moped"?"MOPED":kind==="scooter"?"SCOOTER_STANDING":"BICYCLE";
+      const name = kind==="car"?"Auto in sharing":kind==="moped"?"Scooter in sharing":kind==="scooter"?"Monopattino in sharing":"Bici in sharing";
+      return {...leg, mode:"RENTAL", duration:Math.max(45, Math.round(leg.duration*factor)), rental:{formFactor: ff, systemName: name}};
+    }
+    function tagMezzi(it){
+      const modes = it.legs.map(l => (l.mode||"").toUpperCase());
+      if (modes.some(m => m==="SUBWAY"||m==="METRO")) return "metro";
+      if (modes.some(m => m==="SUBURBAN")) return "trenino";
+      if (modes.some(m => m.includes("RAIL"))) return "treno";
+      if (modes.some(m => m==="TRAM")) return "tram";
+      if (modes.some(m => m==="BUS"||m==="COACH"||m==="TROLLEYBUS")) return "bus";
+      return "mezzi";
     }
     function expand(list, rent){
       const out=[], seen=new Set();
@@ -218,22 +235,23 @@
         if (seen.has(key)) return; seen.add(key); out.push(it);
       };
       for (const it of list){
-        push(JSON.parse(JSON.stringify(it)), "mezzi");
+        push(JSON.parse(JSON.stringify(it)), tagMezzi(it));
         if (!rent) continue;
-        const bike={...it, legs: it.legs.map(l=> isW(l.mode)&&l.duration>=240 ? asRent(l,"bike") : l)};
-        const scoot={...it, legs: it.legs.map(l=> isW(l.mode)&&l.duration>=180 ? asRent(l,"scooter") : l)};
-        if (bike.legs.some(l=>l.mode==="RENTAL")) push(bike, "bici+mezzi");
-        if (scoot.legs.some(l=>l.mode==="RENTAL")) push(scoot, "mono+mezzi");
+        const mix=(kind,sec)=>{
+          const n={...it, legs: it.legs.map(l=> isW(l.mode)&&l.duration>=sec ? asRent(l,kind) : l)};
+          if (n.legs.some(l=>l.mode==="RENTAL")) push(n, kind==="car"?"auto sharing+mezzi":kind==="moped"?"scooter+mezzi":kind==="scooter"?"mono+mezzi":"bici+mezzi");
+        };
+        mix("bike",240); mix("scooter",180); mix("moped",200); mix("car",420);
         const walkish=it.legs.filter(l=>isW(l.mode));
         if (walkish.length){
           const allDur=it.legs.reduce((s,l)=>s+l.duration,0);
-          push({...it, transfers:0, legs:[asRent({...walkish[0], to:it.legs.at(-1).to, duration:allDur}, "bike")]}, "solo bici");
-          push({...it, transfers:0, legs:[asRent({...walkish[0], to:it.legs.at(-1).to, duration:allDur}, "scooter")]}, "solo monopattino");
+          const one=(kind,tag)=> push({...it, transfers:0, legs:[asRent({...walkish[0], to:it.legs.at(-1).to, duration:allDur}, kind)]}, tag);
+          one("bike","solo bici"); one("scooter","solo monopattino"); one("moped","solo scooter"); one("car","auto in sharing");
         }
       }
       out.sort((a,b)=>(a.price.total*80 + a.duration/60) - (b.price.total*80 + b.duration/60));
       if (out[0]) out[0].badge="cheap";
-      return out.slice(0,10);
+      return out.slice(0,12);
     }
     function stopsOf(leg) { return [leg.from, ...(leg.intermediateStops||[]), leg.to]; }
     function remaining(pos, stops) {
@@ -245,22 +263,75 @@
       return ahead.length ? ahead : [stops[stops.length-1]];
     }
 
+    const SILENCE = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+    let lastSpoken = "";
+    let audioCtx = null;
+    function italianVoice() {
+      const voices = speechSynthesis.getVoices();
+      const it = voices.filter(v => v.lang.toLowerCase().startsWith("it"));
+      const pref = ["alice","federica","siri","luca","enhanced","premium","google"];
+      for (const p of pref) { const h = it.find(v => v.name.toLowerCase().includes(p)); if (h) return h; }
+      return it.find(v => v.lang.toLowerCase()==="it-it") || it[0] || null;
+    }
+    function ping() {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      try {
+        if (!audioCtx) audioCtx = new Ctx();
+        audioCtx.resume();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.frequency.value = 720;
+        g.gain.value = 0.2;
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + 0.2);
+      } catch(_){}
+    }
     function speak(text) {
-      if (!window.speechSynthesis) return;
+      setPlayback();
+      if (!window.speechSynthesis || !text.trim()) return;
+      if (text === lastSpoken && speechSynthesis.speaking) return;
+      lastSpoken = text;
       speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = "it-IT"; u.rate = 0.96;
-      const v = speechSynthesis.getVoices().find(x => x.lang.toLowerCase().startsWith("it"));
-      if (v) u.voice = v;
-      speechSynthesis.speak(u);
+      const voice = italianVoice();
+      text.split(/(?<=[.!?])\s+/).filter(Boolean).forEach((chunk, i) => {
+        const u = new SpeechSynthesisUtterance(chunk);
+        u.lang = "it-IT"; u.rate = 0.88; u.volume = 1; u.pitch = 1;
+        if (voice) u.voice = voice;
+        if (i === 0) u.onstart = () => speechSynthesis.resume();
+        speechSynthesis.speak(u);
+      });
+    }
+    function setPlayback() {
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch(_){}
+    }
+    function kickText() {
+      return "Guida vocale attiva. Se hai le cuffie ti parla lì, altrimenti dall'altoparlante. Alza il volume laterale.";
     }
     function unlock() {
-      const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); speechSynthesis.cancel();
+      setPlayback();
+      ping();
+      const kick = new SpeechSynthesisUtterance(kickText());
+      kick.lang = "it-IT"; kick.volume = 1; kick.rate = 0.88;
+      const voice = italianVoice(); if (voice) kick.voice = voice;
+      speechSynthesis.cancel(); speechSynthesis.speak(kick);
+      const a = $("keep");
+      a.src = SILENCE; a.loop = true; a.volume = 0.02;
+      a.play().catch(()=>{});
+      navigator.wakeLock?.request("screen").catch(()=>{});
+      if (state.hold) clearInterval(state.hold);
+      state.hold = setInterval(() => {
+        setPlayback();
+        try { speechSynthesis.resume(); } catch(_){}
+        navigator.wakeLock?.request("screen").catch(()=>{});
+        if (a.paused) a.play().catch(()=>{});
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      }, 4000);
     }
     function announce(id, text) {
       if (state.spoken.has(id)) return;
       state.spoken.add(id);
-      $("status").innerHTML = '<p class="kicker" style="color:#fbbf24">In cuffia ora</p><p class="cue">'+text+'</p><p class="mute">Lascia lo schermo acceso. Ti dico giri, treni/bus e quando scendere.</p>';
+      $("status").innerHTML = '<p class="kicker" style="color:#fbbf24">In cuffia o dall’altoparlante</p><p class="cue">'+text+'</p><p class="mute">Lascia lo schermo acceso. Alza il volume. Se metti o togli le cuffie, la voce passa da sola.</p>';
       speak(text);
       if (navigator.vibrate) navigator.vibrate(40);
     }
@@ -305,7 +376,7 @@
       if (it) {
         it.legs.forEach((leg) => {
           const ll = pts(leg).map(p => [p.lat, p.lon]);
-          L.polyline(ll, { color: isW(leg.mode) ? "#5eead4" : (leg.mode==="RENTAL"||leg.rental) ? ((((leg.rental||{}).formFactor||"").includes("SCOOTER"))?"#c084fc":"#a3e635") : "#fbbf24", weight: isW(leg.mode)?5:7, dashArray: isW(leg.mode)?"8 10":null }).addTo(layers);
+          L.polyline(ll, { color: isW(leg.mode) ? "#5eead4" : (leg.mode==="RENTAL"||leg.rental) ? ((((leg.rental||{}).formFactor||"").includes("CAR"))?"#38bdf8":(((leg.rental||{}).formFactor||"").includes("SCOOTER")||((leg.rental||{}).formFactor||"").includes("MOPED"))?"#c084fc":"#a3e635") : "#fbbf24", weight: isW(leg.mode)?5:7, dashArray: isW(leg.mode)?"8 10":null }).addTo(layers);
           if (isT(leg.mode)) {
             stopsOf(leg).forEach((s, i, arr) => {
               const last = i === arr.length-1;
@@ -382,7 +453,7 @@
           if (!os) { $("status").innerHTML = '<p class="err">Nessun percorso.</p>'; return; }
           state.options = expand([streetIt(from, to, os, state.mode==="drive"?"CAR":"WALK")], false);
         } else {
-          const rent = state.mode === "all";
+          const rent = state.mode === "all" || state.mode === "mixed";
           const u = MOTIS+"/v6/plan?fromPlace="+from.lat+","+from.lon+"&toPlace="+to.lat+","+to.lon+"&detailedLegs=true&detailedTransfers=true&directModes=WALK&preTransitModes=WALK&postTransitModes=WALK&transitModes="+encodeURIComponent(ALL_TRANSIT)+"&pedestrianProfile=FOOT";
           const d = await (await fetch(u)).json();
           let list = [...(d.itineraries||[]).slice(0,5), ...(d.direct||[]).slice(0,1)].filter(it => it.legs?.length);
@@ -429,14 +500,44 @@
         $("hits").querySelectorAll("button").forEach((b,i)=> b.onclick = () => pickDest(hits[i]));
       }, 220);
     });
-    document.querySelectorAll(".chip").forEach(ch => ch.onclick = () => {
+    document.querySelectorAll(".modes .chip").forEach(ch => ch.onclick = () => {
       state.mode = ch.dataset.mode;
-      document.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c===ch));
+      document.querySelectorAll(".modes .chip").forEach(c => c.classList.toggle("on", c===ch));
       if (state.dest) plan(state.dest);
     });
 
+    function bearing(a, b) {
+      const φ1 = a.lat * Math.PI/180, φ2 = b.lat * Math.PI/180, Δ = (b.lon-a.lon)*Math.PI/180;
+      const y = Math.sin(Δ)*Math.cos(φ2);
+      const x = Math.cos(φ1)*Math.sin(φ2) - Math.sin(φ1)*Math.cos(φ2)*Math.cos(Δ);
+      return (Math.atan2(y,x)*180/Math.PI + 360) % 360;
+    }
+    function filterFix(prev, coords) {
+      const next = { lat: coords.latitude, lon: coords.longitude };
+      const acc = coords.accuracy || 99;
+      const at = Date.now();
+      if (!Number.isFinite(next.lat) || !Number.isFinite(next.lon)) return prev;
+      if (acc > 65 && prev) return { ...prev, accuracy: acc, at };
+      if (!prev) return { ...next, heading: coords.heading, accuracy: acc, at };
+      const dt = Math.max(0.2, (at - prev.at) / 1000);
+      const jump = haversine(prev, next);
+      const keep = jump/dt > 42 && acc > 18;
+      const sample = keep ? prev : next;
+      const a = keep ? 0.12 : acc < 12 ? 0.55 : 0.38;
+      const lat = prev.lat*(1-a) + sample.lat*a;
+      const lon = prev.lon*(1-a) + sample.lon*a;
+      const moved = haversine(prev, { lat, lon });
+      const heading = Number.isFinite(coords.heading) && coords.heading >= 0
+        ? coords.heading
+        : moved > 2 ? bearing(prev, { lat, lon }) : prev.heading;
+      return { lat, lon, heading, accuracy: acc, at };
+    }
     function onPos(p) {
-      state.me = { lat: p.coords.latitude, lon: p.coords.longitude };
+      const next = filterFix(state.lastFix, p.coords);
+      if (!next) return;
+      state.lastFix = next;
+      state.me = { lat: next.lat, lon: next.lon };
+      state.gpsAcc = next.accuracy;
       if (!state.nav) map.setView([state.me.lat, state.me.lon], 16);
       draw();
       if (state.nav && state.picked && !state.sim) {
@@ -446,14 +547,31 @@
     }
     function startGps() {
       if (!navigator.geolocation) { $("status").innerHTML = '<p class="err">GPS non disponibile.</p>'; return; }
-      navigator.geolocation.getCurrentPosition(onPos, () => {
-        $("status").innerHTML = '<p class="err">Attiva la posizione nelle impostazioni di Safari.</p>';
-      }, { enableHighAccuracy:true, timeout:12000 });
+      const opts = { enableHighAccuracy:true, timeout:25000, maximumAge:800 };
+      const onErr = () => {
+        $("status").innerHTML = '<p class="err">GPS debole. Esci all’aperto e tieni Safari aperto.</p>';
+        setTimeout(() => {
+          if (state.watch != null) navigator.geolocation.clearWatch(state.watch);
+          state.watch = navigator.geolocation.watchPosition(onPos, onErr, opts);
+        }, 1500);
+      };
+      navigator.geolocation.getCurrentPosition(onPos, onErr, opts);
       if (state.watch != null) navigator.geolocation.clearWatch(state.watch);
-      state.watch = navigator.geolocation.watchPosition(onPos, ()=>{}, { enableHighAccuracy:true, maximumAge:1000 });
+      state.watch = navigator.geolocation.watchPosition(onPos, onErr, opts);
+      if (state.gpsTimer) clearInterval(state.gpsTimer);
+      state.gpsTimer = setInterval(() => {
+        if (state.watch != null) navigator.geolocation.clearWatch(state.watch);
+        state.watch = navigator.geolocation.watchPosition(onPos, onErr, opts);
+      }, 40000);
       navigator.wakeLock?.request("screen").catch(()=>{});
     }
     $("gps").onclick = startGps;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        try { speechSynthesis.resume(); } catch(_){}
+        if (state.nav || state.watch != null) startGps();
+      }
+    });
 
     function opening(it) {
       const first = it.legs[0];
@@ -495,6 +613,8 @@
     $("sim").onclick = () => start(state.options[0], true);
     $("stop").onclick = () => {
       state.nav = false; if (state.sim) clearInterval(state.sim); state.sim = null;
+      if (state.hold) { clearInterval(state.hold); state.hold = null; }
+      $("keep").pause();
       speechSynthesis.cancel(); $("stop").hidden = true; $("go").hidden = !state.options.length; $("sim").hidden = !state.options.length;
       renderOptions();
     };

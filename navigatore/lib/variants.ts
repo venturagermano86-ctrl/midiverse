@@ -6,17 +6,27 @@ function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
+const FACTOR: Record<RentalKind, number> = { scooter: 0.28, moped: 0.32, bike: 0.36, car: 0.18 };
+const FORM: Record<RentalKind, string> = {
+  scooter: "SCOOTER_STANDING",
+  moped: "MOPED",
+  bike: "BICYCLE",
+  car: "CAR",
+};
+const NAME: Record<RentalKind, string> = {
+  scooter: "Monopattino in sharing",
+  moped: "Scooter in sharing",
+  bike: "Bici in sharing",
+  car: "Auto in sharing",
+};
+
 function asRental(leg: Leg, kind: RentalKind): Leg {
-  const factor = kind === "scooter" ? 0.28 : kind === "moped" ? 0.32 : 0.36;
-  const duration = Math.max(45, Math.round(leg.duration * factor));
+  const duration = Math.max(45, Math.round(leg.duration * FACTOR[kind]));
   return {
     ...leg,
     mode: "RENTAL",
     duration,
-    rental: {
-      formFactor: kind === "scooter" ? "SCOOTER_STANDING" : kind === "moped" ? "MOPED" : "BICYCLE",
-      systemName: kind === "scooter" ? "Monopattino in sharing" : kind === "moped" ? "Scooter in sharing" : "Bici in sharing",
-    },
+    rental: { formFactor: FORM[kind], systemName: NAME[kind] },
   };
 }
 
@@ -83,14 +93,20 @@ export function expandOptions(base: Itinerary[], includeRentals: boolean): Itine
   };
 
   for (const it of base) {
-    push(clone(it), "mezzi");
+    push(clone(it), tagMezzi(it));
     if (!includeRentals) continue;
     push(swapWalks(it, "bike", 240), "bici+mezzi");
     push(swapWalks(it, "scooter", 180), "mono+mezzi");
+    push(swapWalks(it, "moped", 200), "scooter+mezzi");
+    push(swapWalks(it, "car", 420), "auto sharing+mezzi");
     const bikeOnly = onlyRental(it, "bike");
     const scootOnly = onlyRental(it, "scooter");
+    const mopedOnly = onlyRental(it, "moped");
+    const carOnly = onlyRental(it, "car");
     if (bikeOnly && (bikeOnly.duration || 0) < 45 * 60) push(bikeOnly, "solo bici");
     if (scootOnly && (scootOnly.duration || 0) < 35 * 60) push(scootOnly, "solo monopattino");
+    if (mopedOnly && (mopedOnly.duration || 0) < 40 * 60) push(mopedOnly, "solo scooter");
+    if (carOnly && (carOnly.duration || 0) < 50 * 60) push(carOnly, "auto in sharing");
   }
 
   out.sort((a, b) => {
@@ -100,7 +116,17 @@ export function expandOptions(base: Itinerary[], includeRentals: boolean): Itine
     const scoreB = pb * 80 + b.duration / 60;
     return scoreA - scoreB;
   });
-  return out.slice(0, 10);
+  return out.slice(0, 12);
+}
+
+function tagMezzi(it: Itinerary): string {
+  const modes = it.legs.map((l) => l.mode.toUpperCase());
+  if (modes.some((m) => m === "SUBWAY" || m === "METRO")) return "metro";
+  if (modes.some((m) => m === "SUBURBAN")) return "trenino";
+  if (modes.some((m) => m.includes("RAIL"))) return "treno";
+  if (modes.some((m) => m === "TRAM")) return "tram";
+  if (modes.some((m) => m === "BUS" || m === "COACH" || m === "TROLLEYBUS")) return "bus";
+  return "mezzi";
 }
 
 function rentalKindKey(leg: Leg): string {

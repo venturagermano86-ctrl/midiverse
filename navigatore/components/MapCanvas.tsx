@@ -75,9 +75,11 @@ export function MapCanvas({ center, me, dest, itinerary, follow, onTap }: Props)
           const color = isWalk(leg.mode)
             ? "#5eead4"
             : isRental(leg)
-              ? rentalKind(leg) === "scooter"
-                ? "#c084fc"
-                : "#a3e635"
+              ? rentalKind(leg) === "car"
+                ? "#38bdf8"
+                : rentalKind(leg) === "scooter" || rentalKind(leg) === "moped"
+                  ? "#c084fc"
+                  : "#a3e635"
               : isTransit(leg.mode)
                 ? `#${(leg.routeColor || "fbbf24").replace("#", "")}`
                 : "#93c5fd";

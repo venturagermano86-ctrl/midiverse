@@ -3,8 +3,9 @@
 import { cueFor, openingCue } from "@/lib/guidance";
 import { formatEuro } from "@/lib/cost";
 import { clock, formatDuration } from "@/lib/geo";
+import { filterFix, type Fix } from "@/lib/gps";
 import { itinerarySummary } from "@/lib/phrases";
-import { preloadVoices, speak, stopSpeech, unlockSpeech } from "@/lib/speech";
+import { preloadVoices, speak, startGuideHold, stopSpeech, unlockSpeech } from "@/lib/speech";
 import type { GeocodeHit, Itinerary, LatLng, PlanResponse, TravelMode } from "@/lib/types";
 import { geometryPoints } from "@/lib/geo";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +16,8 @@ type Phase = "search" | "pick" | "nav";
 const ROME: LatLng = { lat: 41.893, lon: 12.483 };
 
 export function Navigator() {
-  const [me, setMe] = useState<(LatLng & { heading?: number | null }) | null>(null);
+  const [me, setMe] = useState<Fix | null>(null);
+  const [gpsAcc, setGpsAcc] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<GeocodeHit[]>([]);
   const [dest, setDest] = useState<(GeocodeHit & LatLng) | null>(null);
@@ -25,7 +27,9 @@ export function Navigator() {
   const [error, setError] = useState("");
   const [picked, setPicked] = useState<Itinerary | null>(null);
   const [phase, setPhase] = useState<Phase>("search");
-  const [cueText, setCueText] = useState("Metti l’auricolare. Ti dico dove girare e quando scendere.");
+  const [cueText, setCueText] = useState(
+    "Cuffie se le hai, altrimenti altoparlante. Ti dico dove girare e quando scendere.",
+  );
   const [follow, setFollow] = useState(true);
   const [simulate, setSimulate] = useState(false);
   const [gpsOn, setGpsOn] = useState(false);
@@ -34,12 +38,23 @@ export function Navigator() {
   const legIndex = useRef(0);
   const watchId = useRef<number | null>(null);
   const simTimer = useRef<number | null>(null);
+  const gpsTimer = useRef<number | null>(null);
   const simAlong = useRef(0);
+  const lastFix = useRef<Fix | null>(null);
 
   const origin = me || ROME;
 
   useEffect(() => {
     preloadVoices();
+  }, []);
+
+  const applyCoords = useCallback((coords: GeolocationCoordinates) => {
+    const next = filterFix(lastFix.current, coords);
+    if (!next) return;
+    lastFix.current = next;
+    setMe(next);
+    setGpsAcc(next.accuracy ?? null);
+    setError("");
   }, []);
 
   const startGps = useCallback(() => {
@@ -48,28 +63,29 @@ export function Navigator() {
       return;
     }
     setGpsOn(true);
-    navigator.geolocation.getCurrentPosition(
-      (p) => {
-        setMe({ lat: p.coords.latitude, lon: p.coords.longitude, heading: p.coords.heading });
-      },
-      () => setError("Attiva la posizione: senza GPS non ti guido in tempo reale."),
-      { enableHighAccuracy: true, timeout: 12000 },
-    );
+    const opts: PositionOptions = { enableHighAccuracy: true, maximumAge: 800, timeout: 25000 };
+    const onErr = () => {
+      setError("GPS debole. Esci all’aperto e tieni Safari in primo piano.");
+      window.setTimeout(() => {
+        if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
+        watchId.current = navigator.geolocation.watchPosition((p) => applyCoords(p.coords), onErr, opts);
+      }, 1500);
+    };
+    navigator.geolocation.getCurrentPosition((p) => applyCoords(p.coords), onErr, opts);
     if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
-    watchId.current = navigator.geolocation.watchPosition(
-      (p) => {
-        setMe({ lat: p.coords.latitude, lon: p.coords.longitude, heading: p.coords.heading });
-      },
-      () => undefined,
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 },
-    );
-    void navigator.wakeLock?.request("screen").catch(() => undefined);
-  }, []);
+    watchId.current = navigator.geolocation.watchPosition((p) => applyCoords(p.coords), onErr, opts);
+    if (gpsTimer.current) window.clearInterval(gpsTimer.current);
+    gpsTimer.current = window.setInterval(() => {
+      if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
+      watchId.current = navigator.geolocation.watchPosition((p) => applyCoords(p.coords), onErr, opts);
+    }, 40000);
+  }, [applyCoords]);
 
   useEffect(() => {
     return () => {
       if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current);
       if (simTimer.current) window.clearInterval(simTimer.current);
+      if (gpsTimer.current) window.clearInterval(gpsTimer.current);
       stopSpeech();
     };
   }, []);
@@ -147,8 +163,17 @@ export function Navigator() {
     if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(40);
   };
 
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === "visible" && gpsOn) startGps();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [gpsOn, startGps]);
+
   const begin = (it: Itinerary) => {
     unlockSpeech();
+    startGuideHold();
     startGps();
     setPicked(it);
     setPhase("nav");
@@ -201,7 +226,7 @@ export function Navigator() {
         walked += d;
         point = b;
       }
-      setMe({ ...point, heading: 0 });
+      setMe({ ...point, heading: 0, at: Date.now() });
       const { cue, index } = cueFor(picked, { ...point, at: Date.now() }, legIndex.current);
       legIndex.current = index;
       if (cue) announce(cue.id, cue.text);
@@ -236,7 +261,9 @@ export function Navigator() {
 
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 p-3 pt-[max(12px,env(safe-area-inset-top))]">
         <div className="pointer-events-auto sheet rounded-2xl border border-line p-3 shadow-2xl">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-walk">Auricolare · tempo reale</p>
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-walk">
+            Cuffie automatiche · se no audio
+          </p>
           <input
             value={query}
             onChange={(e) => {
@@ -252,6 +279,7 @@ export function Navigator() {
             {(
               [
                 ["all", "Tutti"],
+                ["mixed", "Sharing"],
                 ["transit", "Mezzi"],
                 ["walk", "Piedi"],
                 ["drive", "Auto"],
@@ -321,7 +349,7 @@ export function Navigator() {
 
           {phase === "nav" && (
             <div className="mb-3">
-              <p className="text-[11px] uppercase tracking-[0.16em] text-ride">In cuffia ora</p>
+              <p className="text-[11px] uppercase tracking-[0.16em] text-ride">In cuffia o dall’altoparlante</p>
               <p className="mt-1 text-xl font-semibold leading-snug" data-testid="cue">
                 {cueText}
               </p>
@@ -336,6 +364,11 @@ export function Navigator() {
               <button type="button" onClick={startGps} className="rounded-full bg-white/10 px-4 py-2 text-sm">
                 Attiva GPS
               </button>
+            )}
+            {gpsOn && gpsAcc != null && (
+              <span className="rounded-full bg-white/10 px-3 py-2 text-xs text-mute">
+                GPS {Math.round(gpsAcc)} m
+              </span>
             )}
             {phase === "nav" ? (
               <>
@@ -364,7 +397,9 @@ export function Navigator() {
                 </button>
               </>
             ) : (
-              <p className="text-sm text-mute">Cerca un posto o tocca la mappa. Poi parti: parla in cuffia.</p>
+              <p className="text-sm text-mute">
+                Cerca un posto o tocca la mappa. Poi parti: se hai le cuffie ci va da solo, senno dall’altoparlante.
+              </p>
             )}
           </div>
         </div>

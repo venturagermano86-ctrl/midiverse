@@ -1,6 +1,6 @@
 export type TravelMode = "all" | "mixed" | "transit" | "walk" | "drive";
 
-export type RentalKind = "bike" | "scooter" | "moped";
+export type RentalKind = "bike" | "scooter" | "moped" | "car";
 
 export type PricePart = { label: string; euro: number };
 
@@ -142,6 +142,7 @@ export function isRental(leg: { mode: string; rental?: unknown }): boolean {
 
 export function rentalKind(leg: { mode: string; rental?: { formFactor?: string | null } | null }): RentalKind {
   const f = (leg.rental?.formFactor || "").toUpperCase();
+  if (f.includes("CAR") || f.includes("AUTO")) return "car";
   if (f.includes("SCOOTER")) return "scooter";
   if (f.includes("MOPED")) return "moped";
   if (leg.mode.toUpperCase() === "BIKE") return "bike";
