@@ -2,14 +2,23 @@ import type { Direction, Leg } from "./types";
 import { isTransit, isWalk } from "./types";
 import { formatMeters } from "./geo";
 
-export function vehicleWord(mode: string, name?: string | null): string {
+export function vehicleWord(mode: string, name?: string | null, formFactor?: string | null): string {
   const m = mode.toUpperCase();
   const line = (name || "").trim();
+  const ff = (formFactor || "").toUpperCase();
+  if (m === "RENTAL" || m === "BIKE" || ff) {
+    if (ff.includes("SCOOTER")) return "un monopattino in sharing";
+    if (ff.includes("MOPED")) return "uno scooter in sharing";
+    if (m === "RENTAL" || m === "BIKE" || ff.includes("BICYCLE")) return "una bici in sharing";
+  }
   if (m === "BUS" || m === "COACH" || m === "TROLLEYBUS") return line ? `il bus ${line}` : "il bus";
   if (m === "TRAM") return line ? `il tram ${line}` : "il tram";
   if (m === "SUBWAY" || m === "METRO") return line ? `la metro ${line}` : "la metro";
   if (m === "FERRY") return "il traghetto";
-  if (m.includes("RAIL") || m === "SUBURBAN") return line ? `il treno ${line}` : "il treno";
+  if (m === "FUNICULAR" || m === "CABLE_CAR" || m === "AERIAL_LIFT") return line ? `la funicolare ${line}` : "la funicolare";
+  if (m === "SUBURBAN") return line ? `il trenino ${line}` : "il trenino / passante";
+  if (m === "REGIONAL_RAIL" || m === "REGIONAL_FAST_RAIL") return line ? `il treno regionale ${line}` : "il treno regionale";
+  if (m.includes("RAIL")) return line ? `il treno ${line}` : "il treno";
   return line ? line : "il mezzo";
 }
 
@@ -50,10 +59,14 @@ export function upcomingTurn(dir: Direction, meters: number, street?: string): s
 }
 
 export function boardPhrase(leg: Leg): string {
-  const v = vehicleWord(leg.mode, leg.displayName || leg.routeShortName);
+  const v = vehicleWord(leg.mode, leg.displayName || leg.routeShortName || leg.rental?.systemName, leg.rental?.formFactor);
   const dest = (leg.headsign || leg.to.name || "").trim();
   const stop = nicePlace(leg.from.name);
   const dir = dest ? ` direzione ${dest}` : "";
+  if (leg.mode.toUpperCase() === "RENTAL" || leg.rental) {
+    const drop = leg.rental?.toStationName ? ` lascialo a ${leg.rental.toStationName}.` : "";
+    return `Prendi ${v} verso ${nicePlace(leg.to.name)}.${drop}`;
+  }
   return `Sali a ${stop}. Prendi ${v}${dir}.`;
 }
 
@@ -105,6 +118,8 @@ export function itinerarySummary(legs: Leg[]): string {
   for (const leg of legs) {
     if (isWalk(leg.mode)) {
       bits.push(`${Math.max(1, Math.round(leg.duration / 60))} min a piedi`);
+    } else if (leg.mode.toUpperCase() === "RENTAL" || leg.rental) {
+      bits.push(vehicleWord(leg.mode, leg.rental?.systemName, leg.rental?.formFactor));
     } else if (isTransit(leg.mode)) {
       bits.push(vehicleWord(leg.mode, leg.displayName || leg.routeShortName));
     }

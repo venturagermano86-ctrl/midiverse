@@ -1,6 +1,8 @@
+import { markBest } from "./cost";
 import { osrmRoute } from "./osrm";
 import type { EncodedPolyline, GeocodeHit, Itinerary, Leg, PlanResponse, TravelMode } from "./types";
-import { isWalk } from "./types";
+import { ALL_TRANSIT, isWalk } from "./types";
+import { expandOptions } from "./variants";
 
 const BASE = "https://api.transitous.org/api";
 const UA = "NavigatorePiedi/1.0 (personal navigator)";
@@ -89,6 +91,65 @@ async function enrichWalk(leg: Leg, profile: "walk" | "drive"): Promise<Leg> {
   };
 }
 
+async function motisPlan(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+  extra: Record<string, string>,
+): Promise<{ itineraries: Itinerary[]; direct: Itinerary[] }> {
+  const q = new URLSearchParams({
+    fromPlace: `${from.lat},${from.lon}`,
+    toPlace: `${to.lat},${to.lon}`,
+    detailedLegs: "true",
+    detailedTransfers: "true",
+    pedestrianProfile: "FOOT",
+    numItineraries: "5",
+    maxItineraries: "8",
+    maxTransfers: "5",
+    ...extra,
+  });
+  const data = (await motis(`/v6/plan?${q}`)) as {
+    itineraries?: Itinerary[];
+    direct?: Itinerary[];
+  };
+  return { itineraries: data.itineraries || [], direct: data.direct || [] };
+}
+
+async function enrichIt(it: Itinerary): Promise<Itinerary> {
+  return {
+    ...it,
+    legs: await Promise.all(
+      (it.legs || []).map((leg) => (isWalk(leg.mode) ? enrichWalk(leg, "walk") : Promise.resolve(leg))),
+    ),
+  };
+}
+
+function streetItinerary(
+  from: { lat: number; lon: number },
+  to: { lat: number; lon: number },
+  osrm: NonNullable<Awaited<ReturnType<typeof osrmRoute>>>,
+  streetMode: string,
+): Itinerary {
+  return {
+    duration: osrm.duration,
+    startTime: new Date().toISOString(),
+    endTime: new Date(Date.now() + osrm.duration * 1000).toISOString(),
+    transfers: 0,
+    legs: [
+      {
+        mode: streetMode,
+        from: { name: "START", lat: from.lat, lon: from.lon },
+        to: { name: "END", lat: to.lat, lon: to.lon },
+        duration: osrm.duration,
+        startTime: new Date().toISOString(),
+        endTime: new Date(Date.now() + osrm.duration * 1000).toISOString(),
+        distance: osrm.distance,
+        steps: osrm.steps,
+        legGeometry: encodeLine(osrm.coords),
+      },
+    ],
+  };
+}
+
 export async function plan(
   from: { lat: number; lon: number },
   to: { lat: number; lon: number },
@@ -97,60 +158,35 @@ export async function plan(
   if (mode === "walk" || mode === "drive") {
     const osrm = await osrmRoute(from, to, mode);
     if (!osrm) return { itineraries: [], direct: [], error: "Nessun percorso trovato." };
-    const streetMode = mode === "drive" ? "CAR" : "WALK";
-    const it: Itinerary = {
-      duration: osrm.duration,
-      startTime: new Date().toISOString(),
-      endTime: new Date(Date.now() + osrm.duration * 1000).toISOString(),
-      transfers: 0,
-      legs: [
-        {
-          mode: streetMode,
-          from: { name: "START", lat: from.lat, lon: from.lon },
-          to: { name: "END", lat: to.lat, lon: to.lon },
-          duration: osrm.duration,
-          startTime: new Date().toISOString(),
-          endTime: new Date(Date.now() + osrm.duration * 1000).toISOString(),
-          distance: osrm.distance,
-          steps: osrm.steps,
-          legGeometry: encodeLine(osrm.coords),
-        },
-      ],
-    };
-    return { itineraries: [it], direct: [it] };
+    const it = streetItinerary(from, to, osrm, mode === "drive" ? "CAR" : "WALK");
+    const priced = expandOptions([it], false);
+    return { itineraries: markBest(priced), direct: priced.slice(0, 1) };
   }
 
-  const q = new URLSearchParams({
-    fromPlace: `${from.lat},${from.lon}`,
-    toPlace: `${to.lat},${to.lon}`,
-    detailedLegs: "true",
-    detailedTransfers: "true",
-    pedestrianProfile: "FOOT",
+  const includeRentals = mode === "all" || mode === "mixed";
+  const transitModes = ALL_TRANSIT;
+  const walkTransit = motisPlan(from, to, {
     directModes: "WALK",
-    transitModes: "TRANSIT",
-    numItineraries: "5",
-    maxItineraries: "8",
-    maxTransfers: "4",
+    preTransitModes: "WALK",
+    postTransitModes: "WALK",
+    transitModes,
   });
-  const data = (await motis(`/v6/plan?${q}`)) as {
-    itineraries?: Itinerary[];
-    direct?: Itinerary[];
-  };
-  const itineraries = await Promise.all(
-    (data.itineraries || []).slice(0, 6).map(async (it) => ({
-      ...it,
-      legs: await Promise.all(
-        (it.legs || []).map((leg) => (isWalk(leg.mode) ? enrichWalk(leg, "walk") : Promise.resolve(leg))),
-      ),
-    })),
-  );
-  const direct = await Promise.all(
-    (data.direct || []).slice(0, 1).map(async (it) => ({
-      ...it,
-      legs: await Promise.all(
-        (it.legs || []).map((leg) => (isWalk(leg.mode) ? enrichWalk(leg, "walk") : Promise.resolve(leg))),
-      ),
-    })),
-  );
-  return { itineraries, direct };
+  const rentalTransit = includeRentals
+    ? motisPlan(from, to, {
+        directModes: "WALK,RENTAL",
+        preTransitModes: "WALK,RENTAL",
+        postTransitModes: "WALK,RENTAL",
+        transitModes,
+      }).catch(() => ({ itineraries: [] as Itinerary[], direct: [] as Itinerary[] }))
+    : Promise.resolve({ itineraries: [] as Itinerary[], direct: [] as Itinerary[] });
+
+  const [a, b] = await Promise.all([
+    walkTransit.catch(() => ({ itineraries: [] as Itinerary[], direct: [] as Itinerary[] })),
+    rentalTransit,
+  ]);
+  const raw = [...a.itineraries, ...a.direct, ...b.itineraries, ...b.direct].slice(0, 12);
+  if (!raw.length) return { itineraries: [], direct: [], error: "Nessun percorso trovato." };
+  const enriched = await Promise.all(raw.slice(0, 8).map(enrichIt));
+  const itineraries = markBest(expandOptions(enriched, includeRentals));
+  return { itineraries, direct: itineraries.filter((i) => i.transfers === 0).slice(0, 2) };
 }

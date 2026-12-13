@@ -9,7 +9,7 @@ import {
   walkToStop,
 } from "./phrases";
 import type { Itinerary, LatLng, Leg, Place, StepInstruction } from "./types";
-import { isTransit, isWalk } from "./types";
+import { isRental, isTransit, isWalk } from "./types";
 
 export type Cue = {
   id: string;
@@ -140,6 +140,13 @@ export function cueFor(it: Itinerary, pos: Fix, lastIndex: number): { cue: Cue |
   if (isTransit(active.mode)) {
     return { cue: rideCue(active, pos, index), index, offRoute: false };
   }
+  if (isRental(active)) {
+    const toStart = haversine(pos, { lat: active.from.lat, lon: active.from.lon });
+    if (toStart < 50) {
+      return { cue: { id: `rent-${index}`, text: boardPhrase(active), kind: "board" }, index, offRoute: false };
+    }
+    return { cue: walkCue(active, pos, index), index, offRoute: false };
+  }
   return { cue: walkCue(active, pos, index), index, offRoute: false };
 }
 
@@ -150,8 +157,8 @@ function offRoutePhrase(): string {
 export function openingCue(it: Itinerary): Cue {
   const first = it.legs[0];
   if (!first) return { id: "go", text: "Partenza.", kind: "walk" };
-  if (isTransit(first.mode)) return { id: "open-0", text: boardPhrase(first), kind: "board" };
-  const nextTransit = it.legs.find((l) => isTransit(l.mode));
+  if (isTransit(first.mode) || isRental(first)) return { id: "open-0", text: boardPhrase(first), kind: "board" };
+  const nextTransit = it.legs.find((l) => isTransit(l.mode) || isRental(l));
   if (nextTransit) {
     return {
       id: "open-walk-board",

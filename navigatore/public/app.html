@@ -51,8 +51,9 @@
     <p class="kicker">Auricolare · tempo reale</p>
     <input id="q" placeholder="Dove vai?" autocomplete="off" enterkeyhint="search" />
     <div class="modes">
-      <button class="chip on" data-mode="mixed">Piedi + bus</button>
-      <button class="chip" data-mode="walk">Solo piedi</button>
+      <button class="chip on" data-mode="all">Tutti</button>
+      <button class="chip" data-mode="transit">Mezzi</button>
+      <button class="chip" data-mode="walk">Piedi</button>
       <button class="chip" data-mode="drive">Auto</button>
     </div>
     <ul id="hits"></ul>
@@ -73,12 +74,13 @@
       walk: "https://routing.openstreetmap.de/routed-foot/route/v1/foot/",
       drive: "https://routing.openstreetmap.de/routed-car/route/v1/driving/",
     };
-    const TRANSIT = new Set(["BUS","COACH","TRAM","SUBWAY","METRO","SUBURBAN","FERRY","HIGHSPEED_RAIL","LONG_DISTANCE","NIGHT_RAIL","REGIONAL_RAIL","REGIONAL_FAST_RAIL","RAIL","TROLLEYBUS","CABLE_CAR","FUNICULAR"]);
+    const TRANSIT = new Set(["BUS","COACH","TRAM","SUBWAY","METRO","SUBURBAN","FERRY","HIGHSPEED_RAIL","LONG_DISTANCE","NIGHT_RAIL","REGIONAL_RAIL","REGIONAL_FAST_RAIL","RAIL","TROLLEYBUS","CABLE_CAR","FUNICULAR","AERIAL_LIFT","MONORAIL"]);
+    const ALL_TRANSIT = "TRANSIT";
     const ROME = { lat: 41.893, lon: 12.483 };
 
     const $ = (id) => document.getElementById(id);
     const state = {
-      mode: "mixed", me: null, dest: null, options: [], picked: null, nav: false, follow: true,
+      mode: "all", me: null, dest: null, options: [], picked: null, nav: false, follow: true,
       spoken: new Set(), leg: 0, watch: null, sim: null, along: 0,
     };
 
@@ -136,12 +138,20 @@
     function meters(m) { if (m < 25) return "adesso"; if (m < 1000) return Math.round(m/10)*10 + " metri"; return (m/1000).toFixed(1).replace(".", ",") + " km"; }
     function mins(s) { const m = Math.max(1, Math.round(s/60)); return m < 60 ? m+" min" : Math.floor(m/60)+" h"; }
     function clock(iso) { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"}); }
-    function vehicle(mode, name) {
-      const m = (mode||"").toUpperCase(), line = (name||"").trim();
+    function vehicle(mode, name, ff) {
+      const m = (mode||"").toUpperCase(), line = (name||"").trim(), f=(ff||"").toUpperCase();
+      if (m==="RENTAL"||m==="BIKE"||f.includes("BICYCLE")||f.includes("SCOOTER")||f.includes("MOPED")) {
+        if (f.includes("SCOOTER")) return "un monopattino in sharing";
+        if (f.includes("MOPED")) return "uno scooter in sharing";
+        return "una bici in sharing";
+      }
       if (m==="BUS"||m==="COACH"||m==="TROLLEYBUS") return line ? "il bus "+line : "il bus";
       if (m==="TRAM") return line ? "il tram "+line : "il tram";
       if (m==="SUBWAY"||m==="METRO") return line ? "la metro "+line : "la metro";
-      if (m.includes("RAIL")||m==="SUBURBAN") return line ? "il treno "+line : "il treno";
+      if (m==="FUNICULAR"||m==="CABLE_CAR") return "la funicolare";
+      if (m==="SUBURBAN") return line ? "il trenino "+line : "il trenino / passante";
+      if (m==="REGIONAL_RAIL"||m==="REGIONAL_FAST_RAIL") return line ? "il treno regionale "+line : "il treno regionale";
+      if (m.includes("RAIL")) return line ? "il treno "+line : "il treno";
       return line || "il mezzo";
     }
     function turn(dir, street) {
@@ -155,10 +165,75 @@
       return street?.trim() ? "continua dritto su "+street : "continua dritto";
     }
     function board(leg) {
-      return "Sali a "+nice(leg.from.name)+". Prendi "+vehicle(leg.mode, leg.displayName||leg.routeShortName)+(leg.headsign?" direzione "+leg.headsign:"")+".";
+      const ff = (leg.rental||{}).formFactor;
+      const v = vehicle(leg.mode, leg.displayName||leg.routeShortName||(leg.rental||{}).systemName, ff);
+      if (leg.mode==="RENTAL" || leg.rental) return "Prendi "+v+" verso "+nice(leg.to.name)+".";
+      return "Sali a "+nice(leg.from.name)+". Prendi "+v+(leg.headsign?" direzione "+leg.headsign:"")+".";
     }
     function summary(legs) {
-      return legs.map(l => isW(l.mode) ? Math.max(1, Math.round(l.duration/60))+" min a piedi" : isT(l.mode) ? vehicle(l.mode, l.displayName||l.routeShortName) : l.mode).join(" · ");
+      return legs.map(l => isW(l.mode) ? Math.max(1, Math.round(l.duration/60))+" min a piedi" : (l.mode==="RENTAL"||l.rental) ? vehicle(l.mode, (l.rental||{}).systemName, (l.rental||{}).formFactor) : isT(l.mode) ? vehicle(l.mode, l.displayName||l.routeShortName) : l.mode).join(" · ");
+    }
+    function euro(n){ return Math.round(n*100)/100; }
+    function fmtE(n){ return n===0?"0 €":n.toFixed(2).replace(".",",")+" €"; }
+    function priceIt(it){
+      const parts=[]; let urban=0, win=0, bike=false, scoot=false;
+      for (const leg of it.legs){
+        const m=(leg.mode||"").toUpperCase();
+        if (isW(m)||m==="CAR") continue;
+        if (isT(m) && ["BUS","COACH","TRAM","TROLLEYBUS","SUBWAY","METRO","FUNICULAR"].includes(m)){
+          const t=new Date(leg.startTime).getTime();
+          if (!urban || t-win>100*60*1000){ urban++; win=t; parts.push({label:"ticket mezzi", euro:1.5}); }
+          continue;
+        }
+        if (isT(m) && (m.includes("RAIL")||m==="SUBURBAN")){
+          const min=Math.max(1, Math.round(leg.duration/60));
+          const fare = m==="SUBURBAN" ? (min<20?2.2:3.3) : (min<15?2.2:min<30?3.6:min<60?5.5:8.9);
+          parts.push({label:vehicle(m, leg.displayName||leg.routeShortName), euro:fare});
+          continue;
+        }
+        if (m==="RENTAL"||m==="BIKE"||leg.rental){
+          const ff=((leg.rental||{}).formFactor||"").toUpperCase();
+          const scootK=ff.includes("SCOOTER");
+          const first = scootK ? !scoot : !bike;
+          if (scootK) scoot=true; else bike=true;
+          const mins=Math.max(1, Math.round(leg.duration/60));
+          const rate = scootK ? {u:1,p:0.28,n:"monopattino"} : {u:1,p:0.18,n:"bici"};
+          parts.push({label:rate.n+" "+mins+" min", euro:euro((first?rate.u:0)+rate.p*mins)});
+        }
+      }
+      const total=euro(parts.reduce((s,p)=>s+p.euro,0));
+      return {total, label: parts.length? parts.map(p=>p.label+" "+fmtE(p.euro)).join(" + ") : "gratis"};
+    }
+    function asRent(leg, kind){
+      const factor = kind==="scooter"?0.28:0.36;
+      return {...leg, mode:"RENTAL", duration:Math.max(45, Math.round(leg.duration*factor)), rental:{formFactor: kind==="scooter"?"SCOOTER_STANDING":"BICYCLE", systemName: kind==="scooter"?"Monopattino in sharing":"Bici in sharing"}};
+    }
+    function expand(list, rent){
+      const out=[], seen=new Set();
+      const push=(it, tag)=>{
+        if (!it?.legs?.length) return;
+        const dur=it.legs.reduce((s,l)=>s+(l.duration||0),0);
+        it={...it, duration:dur, tag, price:priceIt({...it, duration:dur})};
+        const key=it.legs.map(l=>l.mode+(l.rental||{}).formFactor+l.from.name).join("|")+it.price.total;
+        if (seen.has(key)) return; seen.add(key); out.push(it);
+      };
+      for (const it of list){
+        push(JSON.parse(JSON.stringify(it)), "mezzi");
+        if (!rent) continue;
+        const bike={...it, legs: it.legs.map(l=> isW(l.mode)&&l.duration>=240 ? asRent(l,"bike") : l)};
+        const scoot={...it, legs: it.legs.map(l=> isW(l.mode)&&l.duration>=180 ? asRent(l,"scooter") : l)};
+        if (bike.legs.some(l=>l.mode==="RENTAL")) push(bike, "bici+mezzi");
+        if (scoot.legs.some(l=>l.mode==="RENTAL")) push(scoot, "mono+mezzi");
+        const walkish=it.legs.filter(l=>isW(l.mode));
+        if (walkish.length){
+          const allDur=it.legs.reduce((s,l)=>s+l.duration,0);
+          push({...it, transfers:0, legs:[asRent({...walkish[0], to:it.legs.at(-1).to, duration:allDur}, "bike")]}, "solo bici");
+          push({...it, transfers:0, legs:[asRent({...walkish[0], to:it.legs.at(-1).to, duration:allDur}, "scooter")]}, "solo monopattino");
+        }
+      }
+      out.sort((a,b)=>(a.price.total*80 + a.duration/60) - (b.price.total*80 + b.duration/60));
+      if (out[0]) out[0].badge="cheap";
+      return out.slice(0,10);
     }
     function stopsOf(leg) { return [leg.from, ...(leg.intermediateStops||[]), leg.to]; }
     function remaining(pos, stops) {
@@ -185,7 +260,7 @@
     function announce(id, text) {
       if (state.spoken.has(id)) return;
       state.spoken.add(id);
-      $("status").innerHTML = '<p class="kicker" style="color:#fbbf24">In cuffia ora</p><p class="cue">'+text+'</p><p class="mute">Lascia lo schermo acceso. In bus ti dico quando scendere.</p>';
+      $("status").innerHTML = '<p class="kicker" style="color:#fbbf24">In cuffia ora</p><p class="cue">'+text+'</p><p class="mute">Lascia lo schermo acceso. Ti dico giri, treni/bus e quando scendere.</p>';
       speak(text);
       if (navigator.vibrate) navigator.vibrate(40);
     }
@@ -230,7 +305,7 @@
       if (it) {
         it.legs.forEach((leg) => {
           const ll = pts(leg).map(p => [p.lat, p.lon]);
-          L.polyline(ll, { color: isW(leg.mode) ? "#5eead4" : "#fbbf24", weight: isW(leg.mode)?5:7, dashArray: isW(leg.mode)?"8 10":null }).addTo(layers);
+          L.polyline(ll, { color: isW(leg.mode) ? "#5eead4" : (leg.mode==="RENTAL"||leg.rental) ? ((((leg.rental||{}).formFactor||"").includes("SCOOTER"))?"#c084fc":"#a3e635") : "#fbbf24", weight: isW(leg.mode)?5:7, dashArray: isW(leg.mode)?"8 10":null }).addTo(layers);
           if (isT(leg.mode)) {
             stopsOf(leg).forEach((s, i, arr) => {
               const last = i === arr.length-1;
@@ -302,15 +377,23 @@
       $("status").textContent = "Calcolo percorso…";
       $("go").hidden = true; $("sim").hidden = true;
       try {
-        if (state.mode !== "mixed") {
+        if (state.mode === "walk" || state.mode === "drive") {
           const os = await osrm(from, to, state.mode);
           if (!os) { $("status").innerHTML = '<p class="err">Nessun percorso.</p>'; return; }
-          state.options = [streetIt(from, to, os, state.mode==="drive"?"CAR":"WALK")];
+          state.options = expand([streetIt(from, to, os, state.mode==="drive"?"CAR":"WALK")], false);
         } else {
-          const u = MOTIS+"/v6/plan?fromPlace="+from.lat+","+from.lon+"&toPlace="+to.lat+","+to.lon+"&detailedLegs=true&detailedTransfers=true&directModes=WALK&transitModes=TRANSIT&pedestrianProfile=FOOT";
+          const rent = state.mode === "all";
+          const u = MOTIS+"/v6/plan?fromPlace="+from.lat+","+from.lon+"&toPlace="+to.lat+","+to.lon+"&detailedLegs=true&detailedTransfers=true&directModes=WALK&preTransitModes=WALK&postTransitModes=WALK&transitModes="+encodeURIComponent(ALL_TRANSIT)+"&pedestrianProfile=FOOT";
           const d = await (await fetch(u)).json();
-          const list = [...(d.itineraries||[]).slice(0,5), ...(d.direct||[]).slice(0,1)];
-          state.options = list.filter(it => it.legs?.length);
+          let list = [...(d.itineraries||[]).slice(0,5), ...(d.direct||[]).slice(0,1)].filter(it => it.legs?.length);
+          if (rent) {
+            try {
+              const u2 = MOTIS+"/v6/plan?fromPlace="+from.lat+","+from.lon+"&toPlace="+to.lat+","+to.lon+"&detailedLegs=true&directModes=WALK,RENTAL&preTransitModes=WALK,RENTAL&postTransitModes=WALK,RENTAL&transitModes="+encodeURIComponent(ALL_TRANSIT);
+              const d2 = await (await fetch(u2)).json();
+              list = list.concat(d2.itineraries||[], d2.direct||[]);
+            } catch (_) {}
+          }
+          state.options = expand(list, rent);
         }
         renderOptions();
         draw();
@@ -321,7 +404,7 @@
     function renderOptions() {
       if (!state.options.length) { $("status").innerHTML = '<p class="err">Nessun itinerario.</p>'; return; }
       $("status").innerHTML = state.options.map((it,i) =>
-        `<button class="it" data-i="${i}"><div class="row"><b>${mins(it.duration)}</b><span class="mute">${clock(it.startTime)} → ${clock(it.endTime)}${it.transfers?" · "+it.transfers+" cambi":""}</span></div><div class="walk">${summary(it.legs)}</div></button>`
+        `<button class="it" data-i="${i}"><div class="row"><b>${fmtE(it.price?.total||0)}</b><span class="mute">${mins(it.duration)}${it.badge==="cheap"?" · più conveniente":""}</span></div><div class="walk">${summary(it.legs)}</div><div class="mute">${it.price?.label||""}</div></button>`
       ).join("");
       $("go").hidden = false; $("sim").hidden = false;
       $("status").querySelectorAll(".it").forEach(btn => btn.onclick = () => start(state.options[+btn.dataset.i], false));

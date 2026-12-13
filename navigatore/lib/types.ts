@@ -1,4 +1,15 @@
-export type TravelMode = "mixed" | "walk" | "drive";
+export type TravelMode = "all" | "mixed" | "transit" | "walk" | "drive";
+
+export type RentalKind = "bike" | "scooter" | "moped";
+
+export type PricePart = { label: string; euro: number };
+
+export type Price = {
+  total: number;
+  parts: PricePart[];
+  label: string;
+  note: string;
+};
 
 export type LatLng = { lat: number; lon: number };
 
@@ -55,6 +66,13 @@ export type Leg = {
   intermediateStops?: Place[] | null;
   legGeometry?: EncodedPolyline;
   steps?: StepInstruction[] | null;
+  rental?: {
+    formFactor?: string | null;
+    systemName?: string | null;
+    fromStationName?: string | null;
+    toStationName?: string | null;
+    rentalUriIOS?: string | null;
+  } | null;
 };
 
 export type Itinerary = {
@@ -63,6 +81,9 @@ export type Itinerary = {
   endTime: string;
   transfers: number;
   legs: Leg[];
+  price?: Price;
+  badge?: "best" | "cheap" | "fast";
+  tag?: string;
 };
 
 export type PlanResponse = {
@@ -103,6 +124,8 @@ export const TRANSIT_MODES = new Set([
   "TRANSIT",
 ]);
 
+export const ALL_TRANSIT = "TRANSIT";
+
 export function isTransit(mode: string): boolean {
   return TRANSIT_MODES.has(mode.toUpperCase());
 }
@@ -110,4 +133,17 @@ export function isTransit(mode: string): boolean {
 export function isWalk(mode: string): boolean {
   const m = mode.toUpperCase();
   return m === "WALK" || m === "FOOT";
+}
+
+export function isRental(leg: { mode: string; rental?: unknown }): boolean {
+  const m = leg.mode.toUpperCase();
+  return m === "RENTAL" || m === "BIKE" || Boolean(leg.rental);
+}
+
+export function rentalKind(leg: { mode: string; rental?: { formFactor?: string | null } | null }): RentalKind {
+  const f = (leg.rental?.formFactor || "").toUpperCase();
+  if (f.includes("SCOOTER")) return "scooter";
+  if (f.includes("MOPED")) return "moped";
+  if (leg.mode.toUpperCase() === "BIKE") return "bike";
+  return "bike";
 }

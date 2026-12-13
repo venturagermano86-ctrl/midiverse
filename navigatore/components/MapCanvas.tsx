@@ -2,7 +2,7 @@
 
 import { geometryPoints } from "@/lib/geo";
 import type { Itinerary, LatLng } from "@/lib/types";
-import { isTransit, isWalk } from "@/lib/types";
+import { isRental, isTransit, isWalk, rentalKind } from "@/lib/types";
 import { useEffect, useRef } from "react";
 
 type Props = {
@@ -72,7 +72,15 @@ export function MapCanvas({ center, me, dest, itinerary, follow, onTap }: Props)
           if (pts.length < 2) {
             pts.push([leg.from.lat, leg.from.lon], [leg.to.lat, leg.to.lon]);
           }
-          const color = isWalk(leg.mode) ? "#5eead4" : isTransit(leg.mode) ? `#${(leg.routeColor || "fbbf24").replace("#", "")}` : "#93c5fd";
+          const color = isWalk(leg.mode)
+            ? "#5eead4"
+            : isRental(leg)
+              ? rentalKind(leg) === "scooter"
+                ? "#c084fc"
+                : "#a3e635"
+              : isTransit(leg.mode)
+                ? `#${(leg.routeColor || "fbbf24").replace("#", "")}`
+                : "#93c5fd";
           L.polyline(pts, {
             color,
             weight: isWalk(leg.mode) ? 5 : 7,

@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
   const fromLon = coord(q.get("fromLon"));
   const toLat = coord(q.get("toLat"));
   const toLon = coord(q.get("toLon"));
-  const mode = (q.get("mode") || "mixed") as TravelMode;
+  const mode = (q.get("mode") || "all") as TravelMode;
   if (
     fromLat === null ||
     fromLon === null ||
@@ -29,7 +29,7 @@ export async function GET(req: NextRequest) {
   ) {
     return NextResponse.json({ error: "Coordinate non valide." }, { status: 400 });
   }
-  if (!["mixed", "walk", "drive"].includes(mode)) {
+  if (!["all", "mixed", "transit", "walk", "drive"].includes(mode)) {
     return NextResponse.json({ error: "Modo non valido." }, { status: 400 });
   }
   try {

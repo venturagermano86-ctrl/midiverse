@@ -1,6 +1,7 @@
 "use client";
 
 import { cueFor, openingCue } from "@/lib/guidance";
+import { formatEuro } from "@/lib/cost";
 import { clock, formatDuration } from "@/lib/geo";
 import { itinerarySummary } from "@/lib/phrases";
 import { preloadVoices, speak, stopSpeech, unlockSpeech } from "@/lib/speech";
@@ -18,7 +19,7 @@ export function Navigator() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<GeocodeHit[]>([]);
   const [dest, setDest] = useState<(GeocodeHit & LatLng) | null>(null);
-  const [mode, setMode] = useState<TravelMode>("mixed");
+  const [mode, setMode] = useState<TravelMode>("all");
   const [plan, setPlan] = useState<PlanResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -250,8 +251,9 @@ export function Navigator() {
           <div className="mt-2 flex gap-2">
             {(
               [
-                ["mixed", "Piedi + bus"],
-                ["walk", "Solo piedi"],
+                ["all", "Tutti"],
+                ["transit", "Mezzi"],
+                ["walk", "Piedi"],
                 ["drive", "Auto"],
               ] as const
             ).map(([id, label]) => (
@@ -302,13 +304,15 @@ export function Navigator() {
                     className="w-full rounded-xl border border-line bg-white/5 px-3 py-3 text-left"
                   >
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-lg font-semibold">{formatDuration(it.duration)}</span>
+                      <span className="text-lg font-semibold">{formatEuro(it.price?.total ?? 0)}</span>
                       <span className="text-xs text-mute">
-                        {clock(it.startTime)} → {clock(it.endTime)}
-                        {it.transfers ? ` · ${it.transfers} cambi` : ""}
+                        {formatDuration(it.duration)} · {clock(it.startTime)}
+                        {it.badge === "cheap" || it.badge === "best" ? " · più conveniente" : ""}
+                        {it.badge === "fast" ? " · più veloce" : ""}
                       </span>
                     </div>
                     <p className="mt-1 text-sm text-walk">{itinerarySummary(it.legs)}</p>
+                    {it.price?.label ? <p className="mt-1 text-xs text-mute">{it.price.label}</p> : null}
                   </button>
                 </li>
               ))}
@@ -322,7 +326,7 @@ export function Navigator() {
                 {cueText}
               </p>
               <p className="mt-2 text-xs text-mute">
-                Lascia lo schermo acceso. In bus ti dico le fermate che mancano e quando scendere.
+                Lascia lo schermo acceso. Ti dico giri, treni/bus e quando scendere. I prezzi sharing sono stime.
               </p>
             </div>
           )}
