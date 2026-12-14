@@ -1,0 +1,69 @@
+:root {
+  --ink: #1a2332;
+  --ink-soft: #3a4658;
+  --paper: #f3efe6;
+  --paper-2: #e7e0d2;
+  --wash-top: #dfe8df;
+  --wash-bottom: #f3efe6;
+  --signal: #c62828;
+  --signal-deep: #8e1b1b;
+  --ok: #1b6b4a;
+  --ok-soft: #d8eee4;
+  --warn: #9a6b12;
+  --warn-soft: #f3e6c4;
+  --weak: #5c6573;
+  --weak-soft: #e4e7ec;
+  --line: rgba(26, 35, 50, 0.12);
+  --shadow: 0 18px 50px rgba(26, 35, 50, 0.12);
+  --radius: 18px;
+  --font-display: "Fraunces", Georgia, serif;
+  --font-body: "Manrope", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: var(--font-body);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, var(--wash-top), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, #f0d9d4, transparent 45%),
+    linear-gradient(180deg, var(--wash-top), var(--wash-bottom) 42%, var(--paper));
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+}
+
+img {
+  max-width: 100%;
+}
+
+::selection {
+  background: rgba(198, 40, 40, 0.18);
+}
