@@ -19,4 +19,8 @@ Le idee musica / Midiverse restano: si finanziano **dopo** i primi incassi (≥ 
 
 ## Fare cassa questa settimana
 
-Segui `cash-service/OFFERTA.md`: 20 DM/giorno, offerta €97, consegna con lo Skill in Cursor/Claude.
+1. `cash-service/CHECKLIST_SETTIMANA.md` — cosa fare ogni giorno  
+2. `cash-service/DM_20.md` — 20 messaggi pronti  
+3. `cash-service/TRACKER.csv` — tieni il conto  
+4. `cash-service/OFFERTA.md` — prezzi e chiusura  
+5. Consegna con lo Skill / `ESEMPIO_CONSEGNA.md`
